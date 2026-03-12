@@ -15,6 +15,6 @@ of the License, or (at your option) any later version.
 #define APP_COPYRIGHT	   "2004"
 #define APP_AUTHOR		   "Adam Konrad <napalm@chainsaw.cz>"
 
-#define APP_VERSION_MAJOR  1
+#define APP_VERSION_MAJOR  2
 #define APP_VERSION_MINOR  0
-#define APP_VERSION_STRING "1.0"
+#define APP_VERSION_STRING "2.0"

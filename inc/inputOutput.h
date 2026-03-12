@@ -19,6 +19,9 @@ public:
 	InputOutput();
 
 	void setBaseDir( const std::string& directory );
+	void setMtrType( const std::string& type );
+	void setEditorImageSize( int size );
+	void setCreateBumpmaps( bool enabled );
 	bool getFiles( const std::string& directory );
 	void writeMaterials( const std::string& materialFile, int editorImage, int heightMapHeight );
 
@@ -26,9 +29,14 @@ private:
 	std::string				 basepath;		// e.g. "base"
 	std::string				 doommaterials; // "materials"
 	std::string				 doomtextures;	// "textures"
-
-	std::vector<std::string> baseFiles; // replaces C# ArrayList
+	std::string				 mtrType;         // e.g. "metal" -> surfaceParm metal
+	int                      editorImageSize; // longest-side target for _ed.tga (0 = no resize)
+	bool                     createBumpmaps;  // auto-generate _b.tga from _d.tga greyscale
+	
+	std::vector<std::string> baseFiles;
 
 	bool					 parseDiffuse( const std::string& file );
-	std::string				 relPath( const std::string& fullPath ) const; // strips basepath prefix
+	std::string				 relPath( const std::string& fullPath ) const; // strips basepath prefix  
+	void                     makeEditorImage( const std::string& file, int editorImage );   // Generate a resized _ed.tga from the appropriate source map
+	void                     makeBumpmap( const std::string& file ); // Generate _b.tga by converting _d.tga to greyscale
 };

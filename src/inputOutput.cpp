@@ -9,6 +9,7 @@ of the License, or (at your option) any later version.
 */
 
 #include "inputOutput.h"
+#include "imageUtils.h"
 #include "version.h"
 
 #include <iostream>
@@ -24,7 +25,10 @@ namespace fs = std::filesystem;
 InputOutput::InputOutput() :
 	basepath( "base" ),
 	doommaterials( "materials" ),
-	doomtextures( "textures" )
+	doomtextures( "textures" ),
+	mtrType( "" ),
+	editorImageSize( 256 ),
+	createBumpmaps( false )
 {
 }
 
@@ -37,11 +41,36 @@ void InputOutput::setBaseDir( const std::string& directory )
 }
 
 // -----------------------------------------------------------------------------
-// relPath — helper that strips "<basepath>/" from the front of a full path.
+// setMtrType - changes the material type
 // -----------------------------------------------------------------------------
+void InputOutput::setMtrType( const std::string& type )
+{
+	mtrType = type;
+}
+
+// -----------------------------------------------------------------------------
+// setEditorImageSize - changes the editor image size
+// -----------------------------------------------------------------------------
+void InputOutput::setEditorImageSize( int size )
+{
+	editorImageSize = size;
+}
+
+// -----------------------------------------------------------------------------
+// setCreateBumpmaps - creates a basic normal map from a diffuse
+// 
+// -----------------------------------------------------------------------------
+void InputOutput::setCreateBumpmaps( bool enabled )
+{
+	createBumpmaps = enabled;
+}
+
+// ---------------------------------------------------------------------------
+// relPath — helper that strips "<basepath>/" from the front of a full path.
+// ---------------------------------------------------------------------------
 std::string InputOutput::relPath( const std::string& fullPath ) const
 {
-	size_t prefixLen = basepath.length() + 1; // +1 for the separator
+	size_t prefixLen = basepath.length() + 1;
 	if( fullPath.length() > prefixLen )
 		return fullPath.substr( prefixLen );
 	return fullPath;
@@ -91,13 +120,96 @@ bool InputOutput::getFiles( const std::string& directory )
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+// makeEditorImage — creates a (possibly resized) _ed.tga from the chosen map.
+//   editorImage: 0=diffuse, 1=localmap, 2=specular, 3=existing _ed.tga
+// ---------------------------------------------------------------------------
+void InputOutput::makeEditorImage( const std::string& file, int editorImage )
+{
+	// Determine source path
+	std::string srcPath;
+	switch( editorImage ) {
+		case 1:
+			if( fs::exists( file + "_local.tga" ) )
+				srcPath = file + "_local.tga";
+			else
+				srcPath = file + "_d.tga";
+			break;
+		case 2:
+			if( fs::exists( file + "_s.tga" ) )
+				srcPath = file + "_s.tga";
+			else
+				srcPath = file + "_d.tga";
+			break;
+		case 3:
+			if( fs::exists( file + "_ed.tga" ) )
+				srcPath = file + "_ed.tga";
+			else
+				srcPath = file + "_d.tga";
+			break;
+		default: // 0
+			srcPath = file + "_d.tga";
+			break;
+	}
+
+	if( !fs::exists( srcPath ) ) {
+		std::cerr << "makeEditorImage: source not found: " << srcPath << "\n";
+		return;
+	}
+
+	Image img = loadImage( srcPath );
+	if( !img.valid() ) {
+		std::cerr << "makeEditorImage: failed to load " << srcPath << "\n";
+		return;
+	}
+
+	Image			  out	   = resize( img, editorImageSize ); // editorImageSize==0 → copy
+	const std::string destPath = file + "_ed.tga";
+
+	if( saveTGA( destPath, out ) )
+		std::cout << "  Created editor image: " << destPath << " (" << out.width << "x" << out.height << ")\n";
+	else
+		std::cerr << "makeEditorImage: failed to save " << destPath << "\n";
+}
+
+// ---------------------------------------------------------------------------
+// makeBumpmap — converts _d.tga to greyscale and saves as _b.tga
+// ---------------------------------------------------------------------------
+void InputOutput::makeBumpmap( const std::string& file )
+{
+	const std::string srcPath  = file + "_d.tga";
+	const std::string destPath = file + "_b.tga";
+
+	if( !fs::exists( srcPath ) ) {
+		std::cerr << "makeBumpmap: diffuse not found: " << srcPath << "\n";
+		return;
+	}
+
+	Image img = loadImage( srcPath );
+	if( !img.valid() ) {
+		std::cerr << "makeBumpmap: failed to load " << srcPath << "\n";
+		return;
+	}
+
+	Image grey = toGreyscale( img );
+
+	if( saveTGA( destPath, grey ) )
+		std::cout << "  Created bumpmap: " << destPath << "\n";
+	else
+		std::cerr << "makeBumpmap: failed to save " << destPath << "\n";
+}
+
 // -----------------------------------------------------------------------------
 // writeMaterials - Writes a .mtr file to <basepath>/materials/<materialFile>.
 // -----------------------------------------------------------------------------
 void InputOutput::writeMaterials( const std::string& materialFile, int editorImage, int heightMapHeight )
 {
-	fs::path	  filePath = fs::path( basepath ) / doommaterials / materialFile;
+	// Ensure materials directory exists
+	fs::path matsDir = fs::path( basepath ) / doommaterials;
+	if( !fs::exists( matsDir ) )
+		fs::create_directories( matsDir );
 
+	fs::path	  filePath = matsDir / materialFile;
 	std::ofstream out( filePath );
 	if( !out.is_open() ) {
 		std::cerr << "ERROR: Could not open output file: " << filePath << "\n";
@@ -109,30 +221,54 @@ void InputOutput::writeMaterials( const std::string& materialFile, int editorIma
 	for( const std::string& baseFile : baseFiles ) {
 		// Strip trailing "_d.tga"
 		std::string file = baseFile.substr( 0, baseFile.length() - 6 );
-		std::string rel	 = relPath( file ); // path relative to basepath, used in .mtr output
+		std::string rel	 = relPath( file );
 
+		// --- Optional pre-pass: generate derived images ---
+		if( createBumpmaps && !fs::exists( file + "_b.tga" ) )
+			makeBumpmap( file );
+
+		if( editorImageSize >= 0 )
+			makeEditorImage( file, editorImage );
+
+		// --- Write material block ---
 		out << "\n";
 		out << rel << "\n";
 		out << "{\n";
 
+		// --- mtrtype ---
+		if( !mtrType.empty() )
+			out << "\tsurfaceParm " << mtrType << "\n\n";
+
 		// --- qer_editorimage ---
-		switch( editorImage ) {
-			default:
-			case 0:
-				out << "\tqer_editorimage " << rel << "_d.tga\n";
-				break;
-			case 1:
-				if( fs::exists( file + "_local.tga" ) )
-					out << "\tqer_editorimage " << rel << "_local.tga\n";
-				else
+		// When we generated an _ed.tga (editorImageSize >= 0), always reference it.
+		// Otherwise fall back to the chosen map.
+		if( editorImageSize >= 0 && fs::exists( file + "_ed.tga" ) ) {
+			out << "\tqer_editorimage " << rel << "_ed.tga\n";
+		} else {
+			switch( editorImage ) {
+				default:
+				case 0:
 					out << "\tqer_editorimage " << rel << "_d.tga\n";
-				break;
-			case 2:
-				if( fs::exists( file + "_s.tga" ) )
-					out << "\tqer_editorimage " << rel << "_s.tga\n";
-				else
-					out << "\tqer_editorimage " << rel << "_d.tga\n";
-				break;
+					break;
+				case 1:
+					if( fs::exists( file + "_local.tga" ) )
+						out << "\tqer_editorimage " << rel << "_local.tga\n";
+					else
+						out << "\tqer_editorimage " << rel << "_d.tga\n";
+					break;
+				case 2:
+					if( fs::exists( file + "_s.tga" ) )
+						out << "\tqer_editorimage " << rel << "_s.tga\n";
+					else
+						out << "\tqer_editorimage " << rel << "_d.tga\n";
+					break;
+				case 3:
+					if( fs::exists( file + "_ed.tga" ) )
+						out << "\tqer_editorimage " << rel << "_ed.tga\n";
+					else
+						out << "\tqer_editorimage " << rel << "_d.tga\n";
+					break;
+			}
 		}
 
 		out << "\n";
@@ -145,12 +281,12 @@ void InputOutput::writeMaterials( const std::string& materialFile, int editorIma
 			out << "\tbumpmap addnormals(" << rel << "_local.tga"
 				<< ", heightmap(" << rel << "_b.tga, " << heightMapHeight << "))\n";
 		} else if( fs::exists( file + "_local.tga" ) ) {
-			out << "\tbumpmap " << ( relPath( file ) + "_local.tga" ) << "\n";
+			out << "\tbumpmap " << rel << "_local.tga\n";
 		}
 
 		// --- specularmap ---
 		if( fs::exists( file + "_s.tga" ) )
-			out << "\tspecularmap " << ( file + "_s.tga" ) << "\n";
+			out << "\tspecularmap " << rel << "_s.tga\n";
 
 		// --- additive colour blend ---
 		if( fs::exists( file + "_add.tga" ) ) {
@@ -165,5 +301,9 @@ void InputOutput::writeMaterials( const std::string& materialFile, int editorIma
 	}
 
 	out.close();
-	std::cout << "editorImage: " << editorImage << " heightMapHeight: " << heightMapHeight << "\n";
+	std::cout << "Wrote: " << filePath << "\n";
+	std::cout << "editorImage: " << editorImage << "\n";
+	std::cout << "heightMapHeight: " << heightMapHeight << "\n";
+	if( !mtrType.empty() )
+		std::cout << "mtrType: " << mtrType << "\n";
 }
